@@ -96,7 +96,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularPro
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CloneSessionTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FavoriteLocationSettingComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FavoriteLocationSettingDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.initializeClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingCourseEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingEasemobIMGroup
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityEntity
@@ -161,6 +162,18 @@ class MainActivity : ComponentActivity() {
             val navController = rememberNavController()
 
             var destination by remember { mutableStateOf<Any?>(null) }
+            LaunchedEffect(destination) {
+                val loginDestination = destination as? LoginDestination ?: return@LaunchedEffect
+                if (ChaoxingHttpClient.instance != null) return@LaunchedEffect
+                if (navController.currentBackStackEntry?.destination?.hasRoute(LoginDestination::class) == true) return@LaunchedEffect
+                runCatching {
+                    navController.navigate(loginDestination) {
+                        popUpTo(navController.graph.id) { inclusive = true }
+                    }
+                }.onFailure {
+                    it.printStackTrace()
+                }
+            }
             val snackbarHostState = remember { SnackbarHostState() }
             ChaoxingSignFakerTheme {
                 CompositionLocalProvider(LocalSnackbarHostState provides snackbarHostState) {
@@ -321,7 +334,7 @@ class MainActivity : ComponentActivity() {
                                             LocationClient.setAgreePrivacy(true)
                                             SDKInitializer.setAgreePrivacy(applicationContext, true)
                                         }
-                                        initializeClientInfo(
+                                        chaoxingClientInfo = ChaoxingClientInfo.resolve(
                                             datastore.preferences.customizedUserAgent,
                                             datastore.preferences.customizedPackageName
                                         )
@@ -347,7 +360,7 @@ class MainActivity : ComponentActivity() {
                                                                 Toast.LENGTH_SHORT
                                                             ).show()
                                                         }
-                                                        LoginDestination(isFailureNetworkRedirect = true)
+                                                        LoginDestination(failureNetworkRedirectPhoneNumber = datastore.loginSession.phoneNumber)
                                                     }
                                                 }
                                             }
@@ -376,6 +389,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                     var showExitCloneDialog by remember { mutableStateOf(false) }
                                     val navBackStackEntry by navController.currentBackStackEntryAsState()
+                                    val isInSignGraph =
+                                        navBackStackEntry?.destination?.hierarchy?.any {
+                                            it.hasRoute(SignGraphDestination::class)
+                                        } == true
                                     BackHandler(
                                         enabled = isCloning &&
                                                 navBackStackEntry?.destination?.hasRoute(
@@ -387,7 +404,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         AnimatedVisibility(
-                                            isCloning,
+                                            isCloning && isInSignGraph,
                                             enter = slideInVertically(
                                                 animationSpec = tween(300), initialOffsetY = { -it }
                                             ) + fadeIn(
@@ -465,7 +482,7 @@ class MainActivity : ComponentActivity() {
                                                         }, navToLoginDestination = {
                                                             navController.navigate(
                                                                 LoginDestination(
-                                                                    true
+                                                                    failureNetworkRedirectPhoneNumber = ChaoxingHttpClient.instance?.phoneNumber
                                                                 )
                                                             ) {
                                                                 popUpTo<CourseListDestination> {
@@ -560,6 +577,9 @@ class MainActivity : ComponentActivity() {
                                                             ) {
                                                                 popUpTo<CourseListDestination>()
                                                             }
+                                                        },
+                                                        navToGroupDetailDestination = {
+                                                            navController.navigate(it)
                                                         }) {
                                                         navController.navigateUp()
                                                     }

@@ -63,7 +63,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 @Immutable
 @Serializable
 data class GroupDetailDestination(
-    val groups: List<ChaoxingEasemobIMGroup>
+    val groups: List<ChaoxingEasemobIMGroup>,
+    val isCloneSession: Boolean = false
 )
 
 @Composable
@@ -82,13 +83,15 @@ fun GroupDetailScreen(
         val snackbarHostState = LocalSnackbarHostState.current
         val hapticFeedback = LocalHapticFeedback.current
         var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }
+        val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(groupDetail.isCloneSession)!!
         LaunchedEffect(Unit) {
             isFetchedFailure = runCatching {
                 messages = ChaoxingIMHelper.fetchIMHistoryMessages(
                     groupDetail.groups,
-                    ChaoxingHttpClient.instance!!,
-                    ChaoxingHttpClient.instance!!.getIMConfig(),
-                    coroutineScope
+                    httpClient,
+                    httpClient.getIMConfig(),
+                    coroutineScope,
+                    groupDetail.isCloneSession
                 )
             }.onFailure {
                 it.snackbarReport(
@@ -111,9 +114,10 @@ fun GroupDetailScreen(
                             isFetchedFailure = runCatching {
                                 messages = ChaoxingIMHelper.fetchIMHistoryMessages(
                                     groupDetail.groups,
-                                    ChaoxingHttpClient.instance!!,
-                                    ChaoxingHttpClient.instance!!.getIMConfig(),
-                                    coroutineScope
+                                    httpClient,
+                                    httpClient.getIMConfig(),
+                                    coroutineScope,
+                                    groupDetail.isCloneSession
                                 )
                             }.onFailure {
                                 it.snackbarReport(

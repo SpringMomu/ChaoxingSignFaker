@@ -14,12 +14,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import okhttp3.Call
 import okhttp3.Cookie
-import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingOtherUserHelper.getSessionPuid
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingUserAgent
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLoginSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
@@ -30,16 +29,26 @@ open class ChaoxingHttpRequester internal constructor(
     val phoneNumber: String,
     val name: String,
     val puid: Int,
-    val deviceCode: String,
+    var deviceCode: String,
     initialConfiguredFid: Int,
     internal val otherUserSession: ChaoxingOtherUserSession? = null,
+    internal val sessionUniqueId: String,
+    internal val sessionDeviceModel: String,
 ) {
+    val userAgent: String
+        get() = chaoxingClientInfo.resolveUserAgent(sessionUniqueId, sessionDeviceModel)
+
     var configuredFid by mutableIntStateOf(initialConfiguredFid)
         protected set
 
     var storageCloudToken: String? = null
 
-    fun newCall(request: Request): Call = okHttpClient.newCall(request)
+    private val routedHttpClient: OkHttpClient by lazy {
+        if (ChaoxingSignRoute in okHttpClient.interceptors) okHttpClient
+        else okHttpClient.newBuilder().addInterceptor(ChaoxingSignRoute).build()
+    }
+
+    fun newCall(request: Request): Call = routedHttpClient.newCall(request)
 
     suspend fun reLogin(context: Context): Boolean {
         val dataStore = context.chaoxingDataStore.data.first()
@@ -115,6 +124,8 @@ open class ChaoxingHttpRequester internal constructor(
             deviceCode = deviceCode,
             initialConfiguredFid = effectiveConfiguredFid,
             okHttpClient = okHttpClient,
+            sessionUniqueId = sessionUniqueId,
+            sessionDeviceModel = sessionDeviceModel,
         )
     }
 
@@ -210,41 +221,33 @@ open class ChaoxingHttpRequester internal constructor(
             session: ChaoxingOtherUserSession,
             context: Context,
         ): ChaoxingHttpRequester {
+            val sessionUniqueId =
+                ChaoxingDeviceInfoHelper.getOrRandomUniqueId(context, session.phoneNumber)
+            val sessionDeviceModel =
+                ChaoxingDeviceInfoHelper.getOrRandomDeviceModel(context, session.phoneNumber)
             val baseClient = ChaoxingHttpClient.instance?.okHttpClient ?: OkHttpClient()
-            val okHttpClient = baseClient.newBuilder().cookieJar(object : CookieJar {
-                private val cookieStore: MutableMap<String, List<Cookie>> = mutableMapOf()
-                private var chaoxingCookieSession: List<Cookie> = listOf()
-                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                    if (url.host.endsWith("chaoxing.com") && url.encodedPath == "/fanyalogin") {
-                        chaoxingCookieSession = cookies.toMutableList()
-                    } else if (url.encodedPath == "/apis/login/userLogin4Uname.do") {
-                        val cookiesMap = cookies.associateBy { cookie -> cookie.name }
-                        val keepCookies = chaoxingCookieSession.filter {
-                            !cookiesMap.containsKey(it.name)
+            val okHttpClient = baseClient.newBuilder().cookieJar(ChaoxingHttpCookieJar())
+                .addInterceptor { chain ->
+                    chain.proceed(
+                        chain.request().run {
+                            val currentUserAgent = header("User-Agent")
+                            if (currentUserAgent == null ||
+                                currentUserAgent.contains("/ChaoxingStudy_", ignoreCase = true) ||
+                                currentUserAgent == ChaoxingHttpClient.instance?.userAgent
+                            ) {
+                                newBuilder().header(
+                                    "User-Agent",
+                                    chaoxingClientInfo.resolveUserAgent(
+                                        sessionUniqueId,
+                                        sessionDeviceModel
+                                    )
+                                ).build()
+                            } else {
+                                this
+                            }
                         }
-                        chaoxingCookieSession = keepCookies + cookiesMap.values
-                    } else {
-                        cookieStore[url.host] = cookies
-                    }
-                }
-
-                override fun loadForRequest(url: HttpUrl): List<Cookie> =
-                    if (url.host.endsWith("chaoxing.com")) {
-                        chaoxingCookieSession
-                    } else {
-                        cookieStore[url.host] ?: listOf()
-                    }
-            }).addInterceptor { chain ->
-                chain.proceed(
-                    chain.request().run {
-                        if (headers.none { it.first == "User-Agent" }) {
-                            newBuilder().header("User-Agent", chaoxingUserAgent).build()
-                        } else {
-                            this
-                        }
-                    }
-                )
-            }.retryOnConnectionFailure(true).build().apply {
+                    )
+                }.retryOnConnectionFailure(true).build().apply {
                 cookieJar.saveFromResponse(
                     HttpUrl.Builder().scheme("https").host("chaoxing.com")
                         .encodedPath("/fanyalogin").build(),
@@ -270,6 +273,8 @@ open class ChaoxingHttpRequester internal constructor(
                 session.resolveDeviceCode(context),
                 resolvedFid,
                 session,
+                sessionUniqueId,
+                sessionDeviceModel,
             )
         }
 
@@ -277,44 +282,37 @@ open class ChaoxingHttpRequester internal constructor(
             dataStore: ChaoxingSignFakerDataStore,
             context: Context,
         ): ChaoxingHttpRequester {
-            val okHttpClient = OkHttpClient.Builder().cookieJar(object : CookieJar {
-                private val cookieStore: MutableMap<String, List<Cookie>> = mutableMapOf()
-                private var chaoxingCookieSession: List<Cookie> = listOf()
-                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                    if (url.host.endsWith("chaoxing.com") && url.encodedPath == "/fanyalogin") {
-                        chaoxingCookieSession = cookies.toMutableList()
-                    } else if (url.encodedPath == "/apis/login/userLogin4Uname.do") {
-                        val cookiesMap = cookies.associateBy { cookie -> cookie.name }
-                        val keepCookies = chaoxingCookieSession.filter {
-                            !cookiesMap.containsKey(it.name)
+            val session = dataStore.loginSession
+            val sessionUniqueId = session.phoneNumber.takeIf { it.isNotEmpty() }
+                ?.let { ChaoxingDeviceInfoHelper.getOrRandomUniqueId(context, it) }
+                .orEmpty()
+            val sessionDeviceModel = ChaoxingDeviceInfoHelper.localDeviceModel()
+            val okHttpClient = OkHttpClient.Builder().cookieJar(ChaoxingHttpCookieJar())
+                .addInterceptor { chain ->
+                    chain.proceed(
+                        chain.request().run {
+                            val currentUserAgent = header("User-Agent")
+                            if (currentUserAgent == null ||
+                                currentUserAgent.contains("/ChaoxingStudy_", ignoreCase = true) ||
+                                currentUserAgent == ChaoxingHttpClient.instance?.userAgent
+                            ) {
+                                newBuilder().header(
+                                    "User-Agent",
+                                    chaoxingClientInfo.resolveUserAgent(
+                                        sessionUniqueId,
+                                        sessionDeviceModel
+                                    )
+                                ).build()
+                            } else {
+                                this
+                            }
                         }
-                        chaoxingCookieSession = keepCookies + cookiesMap.values
-                    } else {
-                        cookieStore[url.host] = cookies
-                    }
-                }
-
-                override fun loadForRequest(url: HttpUrl): List<Cookie> =
-                    if (url.host.endsWith("chaoxing.com")) {
-                        chaoxingCookieSession
-                    } else {
-                        cookieStore[url.host] ?: listOf()
-                    }
-            }).addInterceptor { chain ->
-                chain.proceed(
-                    chain.request().run {
-                        if (headers.none { it.first == "User-Agent" }) {
-                            newBuilder().header("User-Agent", chaoxingUserAgent).build()
-                        } else {
-                            this
-                        }
-                    }
-                )
-            }.retryOnConnectionFailure(true).build().apply {
+                    )
+                }.retryOnConnectionFailure(true).build().apply {
                 cookieJar.saveFromResponse(
                     HttpUrl.Builder().scheme("https").host("chaoxing.com")
                         .encodedPath("/fanyalogin").build(),
-                    dataStore.loginSession.cookiesList.map { cookie ->
+                    session.cookiesList.map { cookie ->
                         Cookie.Builder()
                             .name(cookie.name)
                             .value(cookie.value)
@@ -323,7 +321,6 @@ open class ChaoxingHttpRequester internal constructor(
                     }
                 )
             }
-            val session = dataStore.loginSession
             val (resolvedPuid, resolvedFid) = resolveLoginIdentity(okHttpClient, session, context)
             return ChaoxingHttpRequester(
                 okHttpClient,
@@ -333,6 +330,8 @@ open class ChaoxingHttpRequester internal constructor(
                 session.deviceCode.takeIf { it.isNotEmpty() }
                     ?: ChaoxingDeviceInfoHelper.getCachedLocalMachineDeviceCode(context),
                 resolvedFid,
+                sessionUniqueId = sessionUniqueId,
+                sessionDeviceModel = sessionDeviceModel,
             )
         }
     }

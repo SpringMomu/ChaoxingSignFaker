@@ -29,6 +29,7 @@
 -dontwarn com.baidu.**
 -dontnote com.baidu.location.**
 -dontwarn com.baidu.location.**
+-keepnames class * extends java.lang.Throwable
 -keep class androidx.compose.runtime.LeftCompositionCancellationException
 -keep class androidx.compose.runtime.ForgottenCoroutineScopeException
 -keep class androidx.datastore.*.** {*;}

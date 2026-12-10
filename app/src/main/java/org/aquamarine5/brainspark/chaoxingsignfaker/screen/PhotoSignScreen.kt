@@ -74,12 +74,14 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerDia
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerParams
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.OldSignVersionWarningTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NotReadyToSignNoticeComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.OtherUserSelectorComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignOutRedirectTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignPotentialWarningTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.cloneSessionGuard
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.httpClientGuard
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
@@ -106,7 +108,9 @@ data class PhotoSignDestination(
     val startTime: Long?,
     override val endTime: Long?,
     val isLate: Boolean,
-    override val isCloneSession: Boolean
+    override val isCloneSession: Boolean,
+    override val isOldSignVersion: Boolean = false,
+    override val chatId: Long? = null
 ) : SignDestination {
     companion object {
         fun parseFromSignActivityEntity(
@@ -137,12 +141,13 @@ fun PhotoSignScreen(
     navToOtherUserDestination: () -> Unit
 ) {
     if (!cloneSessionGuard(destination.isCloneSession, onCloneInvalid = navBack)) return
+    val client = httpClientGuard(onNavigateBack = navBack) ?: return
     val snackbarHost = LocalSnackbarHostState.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val signer = remember {
+    val signer = remember(client) {
         ChaoxingPhotoSigner(
-            ChaoxingHttpClient.instance!!,
+            client,
             destination
         )
     }
@@ -276,7 +281,7 @@ fun PhotoSignScreen(
                                                     .let { client ->
                                                         ChaoxingPhotoSigner(
                                                             client,
-                                                            if (isAlwaysForceSign || bypassChecking) destination.copy(
+                                                            if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
                                                                 classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                                     client,
                                                                     destination.courseId
@@ -331,6 +336,8 @@ fun PhotoSignScreen(
                                     userSelections = userSelections,
                                     isSigning = isSigning,
                                     prefixTipsContent = {
+                                        if (destination.isOldSignVersion)
+                                            OldSignVersionWarningTips()
                                         if (signoffEntity != null)
                                             SignOutRedirectTips(
                                                 signoffEntity!!
@@ -476,7 +483,7 @@ fun PhotoSignScreen(
                                                         ).let { client ->
                                                             ChaoxingPhotoSigner(
                                                                 client,
-                                                                if (isAlwaysForceSign || bypassChecking) destination.copy(
+                                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
                                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                                         client,
                                                                         destination.courseId
@@ -555,6 +562,8 @@ fun PhotoSignScreen(
                                                     userSelections = userSelections,
                                                     isSigning = isSigning,
                                                     prefixTipsContent = {
+                                                        if (destination.isOldSignVersion)
+                                                            OldSignVersionWarningTips()
                                                         if (signoffEntity != null)
                                                             SignOutRedirectTips(
                                                                 signoffEntity!!
